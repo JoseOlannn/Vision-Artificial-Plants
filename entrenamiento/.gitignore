@@ -1,0 +1,12 @@
+# Datos y artefactos que se regeneran (pesan GB o contienen rutas locales)
+datasets/
+outputs/
+runs/
+*.zip
+*.pt
+*.onnx
+
+# Entorno y temporales
+.venv/
+__pycache__/
+.ipynb_checkpoints/

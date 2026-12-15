@@ -1,0 +1,10 @@
+# Instala PRIMERO torch con CUDA (RTX 50xx = Blackwell, requiere CUDA 12.8+):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+numpy
+pandas
+pillow
+huggingface_hub
+onnx
+onnxruntime
+matplotlib
+ipykernel
