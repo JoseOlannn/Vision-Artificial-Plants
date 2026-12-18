@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import onnxruntime as ort
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 API_ROOT = Path(__file__).resolve().parent
@@ -24,6 +24,13 @@ def _resolve_model_dir() -> Path:
 
 def _is_truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _tta_enabled() -> bool:
+    raw = os.environ.get("ENABLE_TTA")
+    if raw is None or not raw.strip():
+        return True
+    return _is_truthy(raw)
 
 
 def _verify_api_key(x_api_key: str | None) -> None:
@@ -85,23 +92,53 @@ def prepare_image(raw_bytes: bytes, meta: dict[str, Any]) -> np.ndarray:
     return np.ascontiguousarray(nchw, dtype=np.float32)
 
 
-def run_inference(raw_bytes: bytes, model_dir: Path | None = None) -> dict[str, Any]:
+def run_inference(
+    raw_bytes: bytes,
+    model_dir: Path | None = None,
+    crop: str | None = None,
+    use_tta: bool | None = None,
+) -> dict[str, Any]:
     target = model_dir or _resolve_model_dir()
     session, meta = _load_onnx_artifacts(str(target))
     batch = prepare_image(raw_bytes, meta)
 
     input_name = session.get_inputs()[0].name
-    outputs = session.run(None, {input_name: batch})
-    logits = np.asarray(outputs[0], dtype=np.float64).reshape(-1)
+    tta_requested = _tta_enabled() if use_tta is None else use_tta
+    tta_used = False
+
+    if tta_requested:
+        flipped = batch[..., ::-1]
+        tta_batch = np.ascontiguousarray(np.concatenate([batch, flipped], axis=0), dtype=np.float32)
+        try:
+            outputs = session.run(None, {input_name: tta_batch})
+            logits = np.asarray(outputs[0], dtype=np.float64).mean(axis=0).reshape(-1)
+            tta_used = True
+        except Exception:
+            outputs = session.run(None, {input_name: batch})
+            logits = np.asarray(outputs[0], dtype=np.float64).reshape(-1)
+    else:
+        outputs = session.run(None, {input_name: batch})
+        logits = np.asarray(outputs[0], dtype=np.float64).reshape(-1)
+
+    labels: list[str] = list(meta["labels"])
+    normalized_crop = (crop or "").strip().lower()
+    crop_filter_applied: str | None = None
+    if normalized_crop:
+        prefix = f"{normalized_crop}__"
+        matching_mask = np.asarray([lbl.lower().startswith(prefix) for lbl in labels], dtype=bool)
+        if np.any(matching_mask):
+            logits = np.where(matching_mask, logits, -np.inf)
+            crop_filter_applied = normalized_crop
 
     temperature = float(meta.get("temperature", 1.0))
     scaled = logits / max(temperature, 1e-6)
-    scaled -= np.max(scaled)
-    exp = np.exp(scaled)
+    finite_max = np.max(scaled[np.isfinite(scaled)])
+    scaled = scaled - finite_max
+    exp = np.where(np.isfinite(scaled), np.exp(scaled), 0.0)
     probs = exp / np.sum(exp)
 
-    labels: list[str] = list(meta["labels"])
-    top_indices = np.argsort(probs)[::-1][:5]
+    candidate_count = int(np.sum(np.isfinite(scaled)))
+    top_indices = np.argsort(probs)[::-1][: min(5, candidate_count)]
     top_k = [
         {"label": labels[int(idx)], "probability": float(probs[int(idx)])}
         for idx in top_indices
@@ -120,6 +157,8 @@ def run_inference(raw_bytes: bytes, model_dir: Path | None = None) -> dict[str, 
         "status": status,
         "model_run": model_run,
         "model_is_smoke": model_is_smoke,
+        "tta_used": tta_used,
+        "crop_filter_applied": crop_filter_applied,
     }
 
 
@@ -143,12 +182,14 @@ def health(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> d
         "model_configured": configured,
         "model_loaded": loaded,
         "model_run": os.environ.get("MODEL_RUN", "efficientnet_b0").strip() or "efficientnet_b0",
+        "tta_enabled": _tta_enabled(),
     }
 
 
 @app.post("/predict")
 async def predict(
     image: UploadFile = File(...),
+    crop: str | None = Form(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict[str, Any]:
     _verify_api_key(x_api_key)
@@ -164,7 +205,7 @@ async def predict(
         raise HTTPException(status_code=400, detail=f"La imagen supera el límite de {max_upload_mb} MB.")
 
     try:
-        return run_inference(raw_bytes, model_dir)
+        return run_inference(raw_bytes, model_dir, crop=crop)
     except FileNotFoundError as error:
         raise HTTPException(status_code=503, detail="El modelo ONNX todavía no está disponible.") from error
     except ValueError as error:

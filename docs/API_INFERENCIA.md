@@ -20,6 +20,7 @@ flowchart LR
 | `ML_API_KEY` | *(vacío)* | Si se define, exige el header `X-API-Key` en `/health` y `/predict` (`401` si falta o no coincide) |
 | `MODEL_RUN` | `efficientnet_b0` | Identificador de versión/corrida devuelto en la respuesta |
 | `MODEL_IS_SMOKE` | `false` | Si es `true`, marca todas las predicciones como `needs_review` |
+| `ENABLE_TTA` | `true` | Promedia logits de imagen original + espejo horizontal (*Test-Time Augmentation*) |
 | `MAX_UPLOAD_MB` | `10` | Tamaño máximo por imagen subida |
 
 ## Endpoints
@@ -32,15 +33,17 @@ Verifica disponibilidad del servicio y de los artefactos en `MODEL_DIR`:
   "status": "ok",
   "model_configured": true,
   "model_loaded": true,
-  "model_run": "efficientnet_b0"
+  "model_run": "efficientnet_b0",
+  "tta_enabled": true
 }
 ```
 
 ### `POST /predict`
-Recibe `multipart/form-data` con campo `image` (JPEG/PNG/WEBP).
+Recibe `multipart/form-data` con campo `image` (JPEG/PNG/WEBP) y campo opcional `crop` (slug del cultivo, p. ej. `tomato`, enviado automáticamente por el backend cuando el diagnóstico pertenece a una parcela con cultivo).
 
-1. **Preprocesamiento idéntico a `train.py`**: `ImageOps.exif_transpose` → RGB → redimensionado del lado menor a `meta["resize"]` (`255`) con `BILINEAR` → `CenterCrop` `(img_size, img_size)` → `/ 255.0` → `(x - mean) / std` → tensor `float32` con forma `(1, 3, 224, 224)`.
-2. **Postprocesamiento**: escalado por temperatura (`logits / temperature`), softmax estable, Top-5 (`top_k`), y estado `needs_review` si `confidence < threshold` o `model_is_smoke == true`; de lo contrario `completed`.
+1. **Preprocesamiento idéntico a `train.py` + TTA**: `ImageOps.exif_transpose` → RGB → redimensionado del lado menor a `meta["resize"]` (`255`) con `BILINEAR` → `CenterCrop` `(img_size, img_size)` → `/ 255.0` → `(x - mean) / std` → tensor `float32`. Si `ENABLE_TTA=true`, evalúa batch `(2, 3, H, W)` (original + flip horizontal) y promedia los logits.
+2. **Filtro por cultivo (`crop`)**: si `crop` coincide con clases `<crop>__*` en `model_meta.json`, enmascara las clases de otros cultivos antes del softmax; si no coincide, evalúa todas las clases.
+3. **Postprocesamiento**: escalado por temperatura (`logits / temperature`), softmax estable, Top-5 (`top_k`), y estado `needs_review` si `confidence < threshold` o `model_is_smoke == true`; de lo contrario `completed`.
 
 Respuesta `200 OK`:
 ```json
@@ -52,7 +55,9 @@ Respuesta `200 OK`:
   ],
   "status": "completed",
   "model_run": "efficientnet_b0",
-  "model_is_smoke": false
+  "model_is_smoke": false,
+  "tta_used": true,
+  "crop_filter_applied": "tomato"
 }
 ```
 

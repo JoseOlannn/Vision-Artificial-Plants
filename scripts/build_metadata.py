@@ -28,9 +28,14 @@ from PIL import Image
 
 warnings.filterwarnings("ignore")
 
-CULTIVOS_DIR = Path(r"C:\Users\jose.olan\Documents\Cultivos")
-DATASETS_DIR = CULTIVOS_DIR / "datasets"
-OUTPUTS_DIR = CULTIVOS_DIR / "outputs"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+_default_datasets = (
+    REPO_ROOT / "entrenamiento" / "datasets"
+    if (REPO_ROOT / "entrenamiento" / "datasets").exists()
+    else REPO_ROOT / "datasets"
+)
+DATASETS_DIR = Path(os.environ.get("CULTIVOS_DATASETS_DIR", _default_datasets))
+OUTPUTS_DIR = Path(os.environ.get("OUTPUTS_DIR", REPO_ROOT / "outputs"))
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".jfif"}
 

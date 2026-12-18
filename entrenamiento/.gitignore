@@ -8,5 +8,7 @@ runs/
 
 # Entorno y temporales
 .venv/
+.uv-cache/
+.pytest_cache/
 __pycache__/
 .ipynb_checkpoints/

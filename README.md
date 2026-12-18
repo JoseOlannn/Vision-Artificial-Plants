@@ -1,6 +1,6 @@
 # Vision Artificial Plants — Modelo de Clasificación Foliar (PyTorch → ONNX) y API de Inferencia
 
-Repositorio del **modelo de Machine Learning** del proyecto *Verdia*: análisis exploratorio de datasets, limpieza determinista sin fugas de datos, entrenamiento en **PyTorch** (`efficientnet_b0`, `mobilenet_v3_large`, `resnet50`), calibración, exportación a **ONNX** y microservicio HTTP en **FastAPI + ONNX Runtime** para conectarse con [`JoseOlannn/Vision-Artificial-Plants-Frontandbackend`](https://github.com/JoseOlannn/Vision-Artificial-Plants-Frontandbackend).
+Repositorio del **modelo de Machine Learning** del proyecto *Verdia*: análisis exploratorio de datasets, limpieza determinista sin fugas de datos, **red neuronal CNN construida desde cero (`CustomLeafCNN`)**, *transfer learning* en **PyTorch** (`mobilenet_v3_large`, `efficientnet_b0`, `efficientnet_v2_s`, `resnet50`, `convnext_tiny`, `swin_t`), pérdida `FocalLoss` + `Mixup` + `RandAugment`/`RandomErasing`, comparativa automatizada (`benchmark_models.py`), exportación a **ONNX** y microservicio HTTP en **FastAPI + ONNX Runtime** con TTA y filtro por cultivo para conectarse con [`JoseOlannn/Vision-Artificial-Plants-Frontandbackend`](https://github.com/JoseOlannn/Vision-Artificial-Plants-Frontandbackend).
 
 ## Arquitectura de extremo a extremo
 
@@ -32,7 +32,9 @@ flowchart LR
   - **PlantVillage** (`lab` — 54,305 imágenes, 38 clases, `CC BY-SA 3.0`)
   - **PlantWild v1** (`wild` — 18,542 imágenes, 89 clases, `CC BY-NC-ND 4.0`, *no comercial*)
   - **PlantDoc** (`wild` — 2,576 imágenes, 28 clases, `CC BY 4.0`)
-- **Entrenamiento**: *transfer learning* (`IMAGENET1K_V1`) en 2 fases (`head` 2 épocas lr `1e-3`, `full` 10 épocas lr `1e-4` con `AdamW`, `OneCycleLR`, `label_smoothing=0.1` y `WeightedRandomSampler` 50 % campo / 50 % laboratorio), seleccionado por **Macro-F1 en validación de campo**.
+- **Arquitecturas disponibles (7 modelos)**: `custom_cnn` (**red residual construida desde 0** en [custom_cnn.py](entrenamiento/src/custom_cnn.py)), `mobilenet_v3_large`, `efficientnet_b0`, `efficientnet_v2_s`, `resnet50`, `convnext_tiny` y `swin_t`.
+- **Entrenamiento**: *transfer learning* (`IMAGENET1K_V1`) en 2 fases (`head` 2 épocas lr `1e-3`, `full` 10 épocas lr `1e-4` con `AdamW`, `OneCycleLR`, **`FocalLoss`** + **`Mixup`** + **`RandAugment`/`RandomErasing`** y `WeightedRandomSampler` **`70 %` campo / `30 %` laboratorio** por defecto) o entrenamiento completo desde época 1 para `custom_cnn`, seleccionado por **Macro-F1 en validación de campo** (con opción `--tta`).
+- **Comparativa automatizada**: `entrenamiento/src/benchmark_models.py` compara arquitecturas y semillas generando `runs/benchmark_summary.csv` (Macro-F1 campo/lab, cobertura, tamaño ONNX y latencia CPU).
 - **Calibración**: ajuste de temperatura (`fit_temperature`) y umbral de abstención (`pick_threshold`, objetivo `0.95` de exactitud).
 - **Resultados de la corrida base (`efficientnet_b0`, 93 clases, 12 épocas, 1 semilla)**:
 
@@ -64,8 +66,12 @@ pip install -r requirements.txt
 
 python src\download_datasets.py
 python src\clean_manifest.py
+# Entrenar un modelo (ej. efficientnet_b0, custom_cnn, convnext_tiny, etc.)
 python src\train.py --datasets-dir datasets --arch efficientnet_b0 --batch 32 --head-epochs 2 --epochs 10 --samples-per-epoch 20000 --wild-frac 0.5 --min-train 0 --min-field-test 0 --crops
 python src\export_onnx.py --run runs\<carpeta_del_mejor_run>
+
+# O comparar varias arquitecturas y exportar todas automáticamente:
+python src\benchmark_models.py --archs custom_cnn mobilenet_v3_large efficientnet_b0 resnet50 convnext_tiny --seeds 42 --crops corn tomato --smoke --workers 0 --no-pretrained
 ```
 
 ### 3. Levantar la API ONNX y conectarla al Backend ([detalle en `docs/API_INFERENCIA.md`](docs/API_INFERENCIA.md))
